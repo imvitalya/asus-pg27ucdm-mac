@@ -4,13 +4,13 @@
 
 A macOS workaround for a specific USB-C problem. Both monitors work when plugged in together. If you connect one, wait for a picture, then plug in the other, the second screen stays black.
 
-On the tested **M4 Pro MacBook Pro**, the script brought the second display online without unplugging either cable. Both panels ran at **3840 × 2160 at 120 Hz**.
+On the tested **M4 Pro MacBook Pro**, the script brought the second display online without unplugging either cable. Both panels ran at **3840 × 2160 at 120 Hz**. With the login agent running, a delayed second connection recovered automatically in about eight seconds during testing.
 
 ## Quick start
 
-Tested on macOS 27.3 with two ROG Swift OLED PG27UCDM monitors, each connected directly to the Mac by USB-C. The monitors had **DSC enabled** and **Type-C Bandwidth set to USB 2.0**. The script uses Python 3 and the standard library. No administrator access or BetterDisplay subscription is required.
+Tested on macOS 27.3 with two ROG Swift OLED PG27UCDM monitors, each connected directly to the Mac by USB-C. The monitors had **DSC enabled** and **Type-C Bandwidth set to USB 2.0**. The fix uses Python 3 and the standard library. No third-party dependencies, administrator access or BetterDisplay subscription are required.
 
-If Git or `/usr/bin/python3` is missing, run `xcode-select --install` and finish installing Apple's Command Line Tools. Then open Terminal and run the following commands.
+The watcher requires Apple's Command Line Tools to compile its Swift executable. If the tools are missing, run `xcode-select --install` and finish the installation. Then open Terminal and run the following commands.
 
 ```sh
 git clone https://github.com/imvitalya/asus-pg27ucdm-mac.git
@@ -49,11 +49,13 @@ After the one-time test, run these commands from the cloned directory.
 ./autostart.py status
 ```
 
-The installer copies the watcher to `~/Library/Application Support/asus-pg27ucdm-mac/` and starts a per-user LaunchAgent immediately. It runs again when you log in. You can close Terminal.
+The installer builds the watcher with `xcrun swiftc`, installs it in `~/Library/Application Support/asus-pg27ucdm-mac/`, and starts a per-user LaunchAgent immediately. It runs again when you log in. You can close Terminal.
 
-The watcher checks USB-C every three seconds. It waits for the problem to persist across checks and makes one attempt for the detected pair of port IDs. It stops if it cannot confirm a rollback. To inspect its log, run `tail -n 30 ~/Library/Logs/asus-pg27ucdm-mac.log`.
+The Swift watcher uses IOKit to check at startup, after wake, and when an ASUS USB device or DisplayPort connection appears, disappears or changes. It rechecks after a short delay to give the links time to settle. While both ASUS USB devices are connected, it also checks about once a minute. These checks run directly in Swift without launching `ioreg` or Python.
 
-For a temporary session instead, run `./pg27ucdm.py watch` and press **Ctrl+C** to stop. Use only one watcher at a time. Stop it before running a manual fix or reset.
+If the suspected failure persists, the watcher runs the Python fix once for that combination of USB device and port IDs. The fix checks the result and attempts to restore the original EDID if verification fails. The watcher stops if it cannot confirm a rollback. To inspect the log, run `tail -n 30 ~/Library/Logs/asus-pg27ucdm-mac.log`.
+
+For a temporary session, run `./pg27ucdm.py watch`. It builds the Swift executable on demand. Press **Ctrl+C** to stop. Use only one watcher at a time. Stop it before running a manual fix or reset.
 
 ## Disable autostart and undo the fix
 

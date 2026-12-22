@@ -3,22 +3,25 @@
 
 status  Показать состояние видеоканалов и максимальную частоту из EDID.
 fix     Один раз устранить сбой, если первый экран занял оба канала.
-watch   Проверять подключение каждые 3 секунды до Ctrl+C.
+watch   Запустить наблюдение за событиями IOKit до Ctrl+C.
 reset   После остановки watch вернуть исходный EDID.
 
 Изменение временное, только в памяти macOS. Остановка watch не отменяет
 уже применённое ограничение. Скрипт не меняет прошивку или автозапуск.
 """
 import argparse
-import fcntl
-import signal
-import zlib
 import ctypes as ct
+import fcntl
+import os
 import plistlib
+import signal
 import subprocess
 import sys
+import tempfile
 import time
+import zlib
 from contextlib import contextmanager
+from pathlib import Path
 from typing import NamedTuple
 
 # Exact USB-C DisplayID Type I records from these panels. Never synthesize a timing.
@@ -326,48 +329,37 @@ def reset(api):
         print('Исходный EDID восстановлен.')
 
 
-def pending_pair(ports):
-    high = [p for p in ports if p.get('ParentPortTypeDescription') == 'USB-C'
-            and p.get('HPD_StateDescription') == 'High']
-    if len(high) != 2:
-        return None
-    active = [p for p in high if p.get('Active')]
-    if len(active) == 1 and active[0].get('ProductName') == MODEL and active[0].get('LaneCount'):
-        return tuple(sorted(p['IORegistryEntryID'] for p in high))
-    return None
+def cache_dir():
+    directory = Path.home() / 'Library/Caches/io.github.imvitalya.asus-pg27ucdm-mac'
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return directory
 
 
-class Watcher:
-    """Only one attempt per attachment, even if reinitialization fails."""
-    def __init__(self):
-        self.current = self.tried = None
-        self.since = 0
-
-    def due(self, pair, now):
-        if pair != self.current:
-            self.current, self.since = pair, now
-        if not pair or pair == self.tried or now - self.since < 2:
-            return False
-        return True
-
-    def poll(self, api, pair, now):
-        if self.due(pair, now):
-            s = snapshot()
-            if s.ports == pair and s.stuck:
-                self.tried = pair
-                fix(api, s)
-
-
-def watch(api):
-    print('Наблюдаю за двумя ASUS. Ctrl+C остановит проверку, reset отменит ограничение.', flush=True)
-    watcher = Watcher()
-    while True:
+@contextmanager
+def exclusive(name):
+    # The checkout and the login agent each have their own copy of this file.
+    with (cache_dir() / (name + '.lock')).open('a') as lock:
         try:
-            pair = pending_pair(registry('IOPortTransportStateDisplayPort'))
-            watcher.poll(api, pair, time.monotonic())
-        except (RuntimeError, ValueError, subprocess.SubprocessError) as error:
-            print(error, file=sys.stderr)
-        time.sleep(3)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('Уже идёт наблюдение или исправление. Останови его перед сбросом.')
+        yield
+
+
+def watch():
+    script = Path(__file__).resolve()
+    source = script.with_name('PG27Watch.swift')
+    binary = script.with_name('pg27watch')
+    if source.is_file():
+        # Compile only for a foreground session. A LaunchAgent starts the installed binary directly.
+        directory = cache_dir()
+        binary = directory / 'pg27watch'
+        with tempfile.TemporaryDirectory(dir=directory) as tmp:
+            output = Path(tmp) / binary.name
+            subprocess.run(['/usr/bin/xcrun', 'swiftc', '-swift-version', '5', '-O',
+                            '-parse-as-library', source, '-o', output], check=True)
+            os.replace(output, binary)
+    os.execv(binary, [str(binary), sys.executable, str(script)])
 
 
 def stop(signum, frame):
@@ -378,21 +370,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('action', nargs='?', choices=['status', 'fix', 'watch', 'reset'], default='status')
     action = parser.parse_args().action
+    if action == 'watch':
+        return watch()
     api = AV()
     if action == 'status':
         status(api)
         return
-    with open(__file__, 'rb') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RuntimeError('Уже запущен экземпляр скрипта. Сначала останови его через Ctrl+C.')
+    with exclusive('transaction'):
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGHUP, stop)
-        if action == 'watch':
-            watch(api)
-        elif action == 'reset':
-            reset(api)
+        if action == 'reset':
+            with exclusive('watch'):
+                reset(api)
         else:
             s = status(api)
             time.sleep(1)
@@ -405,5 +394,8 @@ if __name__ == '__main__':
         main()
     except KeyboardInterrupt:
         sys.exit(130)
-    except (ValueError, RuntimeError, RollbackError, OSError, AttributeError, subprocess.SubprocessError) as error:
+    except RollbackError as error:
+        print(error, file=sys.stderr)
+        sys.exit(2)  # The Swift watcher must stop if rollback is unconfirmed.
+    except (ValueError, RuntimeError, OSError, AttributeError, subprocess.SubprocessError) as error:
         sys.exit(str(error))

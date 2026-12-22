@@ -126,12 +126,10 @@ class Recovery(unittest.TestCase):
         blocked = pg.State((1, 2), 1, ((0, 1),), 1, 2)
         ok = pg.State((1, 2), 2, ((0,), (1,)), 0, 2)
         port = {'IORegistryEntryID': 1, 'Active': True, 'EDID': a}
-        with patch('pg27ucdm.snapshot', side_effect=[blocked, blocked, ok, ok]), \
+        with patch('pg27ucdm.snapshot', side_effect=[blocked, ok, ok]), \
              patch('pg27ucdm.registry', return_value=[port]), patch('pg27ucdm.time.sleep'), \
              patch('builtins.print'):
-            w = pg.Watcher()
-            for t in (10, 13, 16):
-                w.poll(api, (1, 2), t)
+            pg.fix(api, blocked)
             self.assertEqual(screen, {1: pg.limit_edid(a), 2:b})
             pg.reset(api)
         self.assertEqual(screen, {1: a, 2:b})
@@ -146,42 +144,10 @@ class Recovery(unittest.TestCase):
 
 
 class Monitoring(unittest.TestCase):
-    def test_watch_debounces_and_retries_only_for_new_connection(self):
-        w = pg.Watcher()
-        self.assertFalse(w.due((1, 2), 10))
-        self.assertFalse(w.due((1, 2), 11))
-        self.assertTrue(w.due((1, 2), 13))
-        w.tried = (1, 2)
-        self.assertFalse(w.due(None, 17))
-        self.assertFalse(w.due((1, 2), 21))
-        self.assertFalse(w.due((1, 2), 51))
-        self.assertFalse(w.due((1, 3), 52))
-        self.assertTrue(w.due((1, 3), 55))
-
-    def test_watch_waits_for_usb_hub_before_counting_attempt(self):
-        w = pg.Watcher()
-        problem = pg.State((1, 2), 1, ((0, 1),), 1, 2)
-        with patch('pg27ucdm.snapshot', side_effect=[problem._replace(hubs=1),problem]), \
-             patch('pg27ucdm.fix') as fix:
-            for now in (10, 13, 16, 19):
-                w.poll(None, (1, 2), now)
-            fix.assert_called_once_with(None, problem)
-
     def test_rollback_failure_stops_watcher(self):
         change = Mock(side_effect=[None, RuntimeError('lost service')])
         with self.assertRaises(pg.RollbackError):
             pg.attempt(change, Mock(side_effect=KeyboardInterrupt), panel())
-
-    def test_watch_ignores_healthy_single_and_hdmi(self):
-        a = dict(ParentPortTypeDescription='USB-C', HPD_StateDescription='High',
-                 IORegistryEntryID=1, Active=True, LaneCount=4, ProductName='PG27UCDM')
-        b = dict(a, IORegistryEntryID=2)
-        wait = dict(b, Active=False, LaneCount=0)
-        for items in ([a], [a,b], [a,dict(wait, HPD_StateDescription='Low')],
-                      [a,dict(wait, ParentPortTypeDescription='HDMI')],
-                      [dict(a, ProductName='Other'),wait]):
-            self.assertIsNone(pg.pending_pair(items))
-        self.assertEqual(pg.pending_pair([wait,a]), (1,2))
 
     def test_verification_waits_for_two_consecutive_good_samples(self):
         predicate = Mock(side_effect=[True, False, True, RuntimeError(), True, True])
